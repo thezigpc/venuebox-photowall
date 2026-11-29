@@ -116,7 +116,9 @@ describe("uploads", () => {
     t.wall.limiter.clear();
     // 5 per hour x 4 phones' worth = 20 from one address.
     for (let i = 0; i < 20; i++) await sendPhoto(t);
-    assert.equal((await t.upload(await makePhoto(300, 300))).status, 429);
+    const r = await t.upload(await makePhoto(300, 300));
+    assert.equal(r.status, 429);
+    assert.match((await json<{ error: string }>(r)).error, /from this connection/);
     t.wall.limiter.clear();
   });
 });

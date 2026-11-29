@@ -22,13 +22,13 @@ export class HourlyLimiter {
   }
 
   /** How many more the keys may send, and when the next one frees up (ms from now). */
-  check(device: string, address: string, perHour: number): { allowed: boolean; retryInMs: number } {
+  check(device: string, address: string, perHour: number): { allowed: boolean; retryInMs: number; by?: "device" | "address" } {
     const d = this.recent(`d:${device}`);
     const a = this.recent(`a:${address}`);
     const blockedBy = d.length >= perHour ? d : a.length >= perHour * PER_ADDRESS_FACTOR ? a : null;
     if (!blockedBy) return { allowed: true, retryInMs: 0 };
     const oldest = blockedBy[blockedBy.length - Math.min(blockedBy.length, blockedBy === d ? perHour : perHour * PER_ADDRESS_FACTOR)];
-    return { allowed: false, retryInMs: Math.max(0, oldest + HOUR - this.now()) };
+    return { allowed: false, retryInMs: Math.max(0, oldest + HOUR - this.now()), by: blockedBy === d ? "device" : "address" };
   }
 
   record(device: string, address: string): void {

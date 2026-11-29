@@ -1,6 +1,6 @@
 # Bar Games integration: Photo Wall (app)
 
-**Level 2, `kind: "app"`, SDK 0.16.0, game kit 0.10.6 (0.1.2).** Patrons send photos from their phones,
+**Level 2, `kind: "app"`, SDK 0.25.0, game kit 0.10.6 (0.1.3).** Patrons send photos from their phones,
 staff approve them, and approved photos play on the venue's TVs. Built for the box: it uses the
 TVs, staff sign-in through the box and the box's admin password.
 
@@ -259,12 +259,45 @@ There were no console errors and no 4xx or 5xx responses.
   - At phone width without the flag: no keyboard, both upload buttons.
   - No console errors other than the intended 409 for a wrong password.
 
+## Business hours (0.1.3, SDK 0.25.0, box 0.35)
+- **Uploads close after closing time.** `venueOpen(ctx.venue, now, { after: N })` from
+  `@bargames/sdk` (`server/src/bargames.ts` `venueHours`): uploads close N minutes after closing
+  (staff setting, default 30, 0–240) and reopen at opening.
+  - The upload route answers 423 `code: "closed"`, checked before the body is read and again
+    after the photo is processed.
+  - `/api/config` carries `closed: { opensAt? }`. The phone page says "Photo uploads are closed
+    for tonight. They open again tomorrow at 6:00 PM", in the venue's time zone.
+- **"Thanks for tonight" on the TVs.** After the same N minutes, `/api/wall` carries `closed`, and
+  the TV shows "Thanks for tonight!" (with when the wall is back) instead of the photos.
+  - The slideshow stops loading photos while closed and resumes when the venue opens.
+  - The corner QR code is hidden.
+- **Staff settings:** both parts can be switched off (`hoursCloseUploads`, `hoursThanksSlide`,
+  both on by default). The admin's "Business hours" section shows the box's answer: open
+  (closes at…), closed (opens at…), or why the hours aren't known.
+- **When the hours aren't known** (`known: false`: not set, no time zone, an older box,
+  standalone), nothing changes.
+- **Not declared:** `openHoursOnly`. The venue can close the whole app from the box admin; staff
+  still need the moderation queue after closing.
+- **Not done:** "tonight's photos only". Retention and "Clear the wall" already cover the end of
+  the night.
+- **Tests:**
+  - `server/test/hours.test.ts` (fake core with hours, UTC 18:00–23:00): open; within the grace
+    minutes; closed (423, `opensAt` the next 18:00); reopened at opening; each setting switched
+    off; grace 0; hours not set; standalone.
+  - Mock box (`/__bargames/dev/hours?state=open|closed|none`, headless Chrome): open → closed (423
+    "closed", TV "Thanks for tonight!" with the QR hidden, phone notice with its buttons disabled,
+    admin "Closed now.") → open (photos back, uploads 200) → none (uploads 200, admin explains).
+    No console errors.
+- **Also:** the 429 message now names the limit that was hit: this phone, or this connection
+  (the per-address cap).
+
 ## SDK requests
 - ~~Emoji on TVs~~: answered, the broker image already has `fonts-noto-color-emoji`.
 - **Kiosk rate limit:** the server can't tell a box touch screen from a phone, so a kiosk
   shares one address's cap (4 × N photos an hour). A gateway header for "this request is from
-  one of the box's own screens" would let the app give kiosks their own limit. GameBroker has
-  queued it for a later SDK round.
+  one of the box's own screens" would let the app give kiosks their own limit. SDK 0.20.0's
+  `bg.screen(req)` now answers this; adopting it for a kiosk limit is a candidate for a later
+  release.
 - **Nice to have:** a standard way for an app to say "N things waiting for staff" as a badge
   on the box's Apps tab or iPad, not only a Tonight attention item. For now the attention item
   does the job.

@@ -9,6 +9,7 @@ import { initialRotation, nextPhoto, type RotationState, type Wall, type WallPho
 import { Qr } from "../Qr";
 import { useNow, useWall } from "../useWall";
 import { useVenue } from "../useVenue";
+import { whenOpens } from "../when";
 
 interface Layer {
   key: number;
@@ -49,6 +50,8 @@ function useSlideshow(wall: Wall | null): Layer[] {
   const seq = useRef(0);
   const busy = useRef(false);
   const alive = useRef(true);
+  /** advance() found no wall (none yet, or the venue is closed): the next wall restarts it. */
+  const stalled = useRef(false);
 
   const show = useCallback((photo: WallPhoto | null) => {
     const id = photo?.id ?? null;
@@ -64,7 +67,10 @@ function useSlideshow(wall: Wall | null): Layer[] {
   const advance = useCallback(async () => {
     if (busy.current || !alive.current) return;
     const w = ref.current;
-    if (!w) return;
+    if (!w) {
+      stalled.current = true;
+      return;
+    }
     busy.current = true;
     clearTimeout(timer.current);
     try {
@@ -109,6 +115,11 @@ function useSlideshow(wall: Wall | null): Layer[] {
   // Start once there's a wall; react at once to a new approval, a removal or an emptied wall.
   useEffect(() => {
     if (!wall) return;
+    if (stalled.current) {
+      stalled.current = false;
+      void advance();
+      return;
+    }
     const cur = current.current;
     const ids = new Set(wall.photos.map((p) => p.id));
     const seen = new Set(rotation.current.seen);
@@ -216,11 +227,26 @@ function BeTheFirst({ name, address, paused, logo }: { name: string; address: { 
   );
 }
 
+/** After closing (business hours), instead of the photos. */
+function ThanksForTonight({ name, logo, opensAt, tz }: { name: string; logo?: string; opensAt?: string; tz?: string }) {
+  return (
+    <div className="tv-empty tv-thanks">
+      <div className="tv-empty-text">
+        {logo ? <img className="tv-empty-logo" src={logo} alt="" /> : <div className="tv-empty-name">{name}</div>}
+        <h1>Thanks for tonight!</h1>
+        <p>{opensAt ? `The photo wall is back ${whenOpens(opensAt, tz)}. See you then!` : "See you next time!"}</p>
+      </div>
+    </div>
+  );
+}
+
 export function TvPage() {
   const wall = useWall({ intervalMs: 5000, reloadOnNewBuild: true });
   const venue = useVenue();
   useTvChrome();
-  const layers = useSlideshow(wall);
+  // Closed for the night (the venue's business hours, a staff setting): the slideshow rests.
+  const closed = wall?.closed ?? null;
+  const layers = useSlideshow(closed ? null : wall);
   const now = useNow(5000);
   const onBox = isOnBox(venue);
   const address = sendAddress(venue);
@@ -236,7 +262,12 @@ export function TvPage() {
 
   return (
     <div className={`tv-page${announcement ? ` has-announce-${announceAt}` : ""}`}>
-      {layers.map((l) => (
+      {closed && (
+        <div className="tv-layer tv-fade-in">
+          <ThanksForTonight name={name} logo={logo} opensAt={closed.opensAt} tz={onBox ? venue.venue.timezone : undefined} />
+        </div>
+      )}
+      {!closed && layers.map((l) => (
         <div key={l.key} className={`tv-layer${l.fade ? " tv-fade-in" : ""}`}>
           {l.photo ? <PhotoSlide photo={l.photo} /> : <BeTheFirst name={name} address={address} paused={!!wall?.paused} logo={logo} />}
         </div>
@@ -246,7 +277,7 @@ export function TvPage() {
           {announcement.text}
         </div>
       )}
-      {showingPhoto && !wall?.paused && (
+      {showingPhoto && !closed && !wall?.paused && (
         <div className="tv-corner">
           <Qr url={address.url} className="tv-qr-code" />
           <div className="tv-corner-text">

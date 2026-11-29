@@ -49,6 +49,12 @@ export interface Wall {
   pinnedWeight: number;
   showCaptions: boolean;
   showNames: boolean;
+  /**
+   * The venue is closed (its business hours, plus the staff's minutes after closing) and staff
+   * want the "Thanks for tonight" slide: the TV shows it instead of the photos. Null otherwise,
+   * and always when the box doesn't know the hours.
+   */
+  closed: { opensAt?: string } | null;
   photos: WallPhoto[];
   serverTime: number;
 }
@@ -91,6 +97,8 @@ export interface Moderation {
 export interface PublicConfig {
   gameName: string;
   paused: boolean;
+  /** Uploads are closed for the night (business hours); `opensAt` (ISO) when they reopen. */
+  closed: { opensAt?: string } | null;
   uploadsPerHour: number;
   retentionDays: number;
   maxCaption: number;
@@ -103,6 +111,8 @@ export interface AdminState {
   storage: StorageInfo;
   counts: { pending: number; approved: number };
   onBox: boolean;
+  /** The venue's business hours right now, as the box answers (null standalone). */
+  hours: { known: boolean; open: boolean; why?: string; opensAt?: string; closesAt?: string } | null;
 }
 
 /** Status of a patron's own photos (they keep the ids the upload returned). */

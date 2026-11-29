@@ -5,8 +5,24 @@
 //   - x-photowall-approved, when staff put a photo on the wall (scenes can flash the lights);
 //   - an attention item on the box's Tonight page while photos wait for approval.
 
+import { venueOpen, type VenueOpenState } from "@bargames/sdk";
 import { createBarGames, type BarGames } from "@bargames/sdk/server";
 import { log } from "@bargames/gamekit/server";
+
+/**
+ * The venue's business hours at `at` (box 0.35, SDK 0.24.0), widened by `graceMinutes` after
+ * each closing. Null standalone or when the box can't be reached; `known: false` when the box
+ * doesn't keep hours or the venue hasn't set them. Either way: change nothing.
+ */
+export async function venueHours(bg: BarGames, at: number, graceMinutes = 0): Promise<VenueOpenState | null> {
+  if (!bg.connected) return null;
+  try {
+    return venueOpen((await bg.venue()).venue, at, { after: graceMinutes });
+  } catch (err) {
+    log.warn("bargames", "venue hours unavailable", { err: String(err) });
+    return null;
+  }
+}
 
 export const APPROVED_EVENT = "x-photowall-approved";
 

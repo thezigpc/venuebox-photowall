@@ -10,6 +10,7 @@ import { api } from "../api";
 import { Qr } from "../Qr";
 import { newPerson, preparePhoto, rememberSent, saveName, savedName, sendPhoto, sentPhotos, type SentPhoto } from "../upload";
 import { useVenue } from "../useVenue";
+import { whenOpens } from "../when";
 
 type Step =
   | { kind: "pick" }
@@ -184,7 +185,9 @@ export function PhonePage() {
     setStep({ kind: "sent", message: r.message || "Sent! Staff will check it before it shows." });
   };
 
-  const paused = config?.paused ?? false;
+  // Staff paused uploads, or the venue is closed for the night (its business hours).
+  const closed = config?.closed ?? null;
+  const paused = (config?.paused ?? false) || !!closed;
   const where = onBox ? "this venue's box" : "this server";
 
   return (
@@ -197,7 +200,13 @@ export function PhonePage() {
       </header>
 
       <main className="ph-main">
-        {paused && step.kind !== "sent" && (
+        {closed && step.kind !== "sent" && (
+          <div className="card notice" role="status">
+            <strong>Photo uploads are closed for tonight.</strong>
+            <span className="muted"> {closed.opensAt ? `They open again ${whenOpens(closed.opensAt, onBox ? venue.venue.timezone : undefined)}.` : "Come back when we're open!"}</span>
+          </div>
+        )}
+        {paused && !closed && step.kind !== "sent" && (
           <div className="card notice" role="status">
             <strong>Photo uploads are paused right now.</strong>
             <span className="muted"> Try again a bit later.</span>

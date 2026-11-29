@@ -25,7 +25,7 @@ import {
   type StaffPhoto,
   type Wall,
 } from "@photowall/shared";
-import { APPROVED_EVENT, attentionReporter, venueName } from "./bargames.js";
+import { APPROVED_EVENT, attentionReporter, venueHours, venueName } from "./bargames.js";
 import { processPhoto, UploadError } from "./images.js";
 import { PhotoStore } from "./photoStore.js";
 import { HourlyLimiter } from "./rateLimit.js";
@@ -117,6 +117,19 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
   const hasClient = !!indexHtml && existsSync(indexHtml);
   const build = hasClient ? createHash("sha1").update(readFileSync(indexHtml)).digest("hex").slice(0, 12) : "dev";
 
+  /**
+   * Closed for the night: the venue's hours (when the box knows them) say it's closed, even
+   * counting the staff's minutes after closing. Null whenever the hours aren't known.
+   */
+  async function closedNow(): Promise<{ opensAt?: string } | null> {
+    const s = store.getSettings();
+    if (!s.hoursCloseUploads && !s.hoursThanksSlide) return null;
+    const h = await venueHours(bg, now(), s.hoursGraceMinutes);
+    if (!h || !h.known || h.open) return null;
+    return h.opensAt ? { opensAt: h.opensAt } : {};
+  }
+  const CLOSED_ERROR = "Photo uploads are closed for tonight. Come back when we're open!";
+
   const displayName = async () => (await venueName(bg)) ?? (store.getSettings().name || o.gameName || DEFAULT_NAME);
 
   const staffPhoto = (p: Photo): StaffPhoto => ({
@@ -139,6 +152,7 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
       build,
       name: await displayName(),
       paused: s.paused,
+      closed: s.hoursThanksSlide ? await closedNow() : null,
       slideSeconds: s.slideSeconds,
       pinnedWeight: s.pinnedWeight,
       showCaptions: s.showCaptions,
@@ -196,6 +210,7 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
       const body: PublicConfig & { gameName: string } = {
         gameName: await displayName(),
         paused: s.paused,
+        closed: s.hoursCloseUploads ? await closedNow() : null,
         uploadsPerHour: s.uploadsPerHour,
         retentionDays: s.retentionDays,
         maxCaption: MAX_CAPTION,
@@ -242,9 +257,10 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
   const rawImage = express.raw({ type: () => true, limit: `${MAX_UPLOAD_MB}mb` });
   app.post(
     "/api/photos",
-    (req, res, next) => {
+    (req: Request, res: Response, next: (err?: unknown) => void) => void (async () => {
       // Refuse before reading a 15 MB body we'd throw away.
       if (store.getSettings().paused) return void res.status(423).json({ ok: false, code: "paused", error: "Photo uploads are paused right now. Try again later." });
+      if (store.getSettings().hoursCloseUploads && (await closedNow())) return void res.status(423).json({ ok: false, code: "closed", error: CLOSED_ERROR });
       const declared = Number(req.get("content-length"));
       if (Number.isFinite(declared) && declared > MAX_UPLOAD_MB * 1024 * 1024) {
         return void res.status(413).json({ ok: false, error: `That photo is over ${MAX_UPLOAD_MB} MB.` });
@@ -254,7 +270,7 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
         const tooBig = (err as { type?: string }).type === "entity.too.large";
         res.status(tooBig ? 413 : 400).json({ ok: false, error: tooBig ? `That photo is over ${MAX_UPLOAD_MB} MB.` : "The photo didn't arrive in one piece. Try again." });
       });
-    },
+    })().catch(next),
     safe(async (req, res) => {
       const s = store.getSettings();
       const caption = cleanCaption(header(req, "x-photowall-caption"));
@@ -271,7 +287,10 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
         res.status(429).json({
           ok: false,
           code: "limit",
-          error: `That's ${s.uploadsPerHour} photo${s.uploadsPerHour === 1 ? "" : "s"} from this phone in the last hour. You can send another in ${minutes(c.retryInMs)}.`,
+          error:
+            c.by === "address"
+              ? `Lots of photos have come from this connection in the last hour. You can send another in ${minutes(c.retryInMs)}.`
+              : `That's ${s.uploadsPerHour} photo${s.uploadsPerHour === 1 ? "" : "s"} from this phone in the last hour. You can send another in ${minutes(c.retryInMs)}.`,
         });
         return true;
       };
@@ -289,6 +308,7 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
       }
       // Checked again: the same phone may have had several uploads in flight.
       if (store.getSettings().paused) return void res.status(423).json({ ok: false, code: "paused", error: "Photo uploads are paused right now. Try again later." });
+      if (store.getSettings().hoursCloseUploads && (await closedNow())) return void res.status(423).json({ ok: false, code: "closed", error: CLOSED_ERROR });
       if (limited()) return;
       limiter.record(device, ip);
       const photo = await store.add({ image, caption: caption.value, name: name.value, device });
@@ -378,15 +398,20 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
     }),
   );
 
-  admin.get("/state", (_req, res) => {
-    const body: AdminState = {
-      settings: store.getSettings(),
-      storage: store.storage(),
-      counts: { pending: store.pending().length, approved: store.approved().length },
-      onBox: bg.connected,
-    };
-    res.json(body);
-  });
+  admin.get(
+    "/state",
+    safe(async (_req, res) => {
+      const h = await venueHours(bg, now());
+      const body: AdminState = {
+        settings: store.getSettings(),
+        storage: store.storage(),
+        counts: { pending: store.pending().length, approved: store.approved().length },
+        onBox: bg.connected,
+        hours: h ? { known: h.known, open: h.open, why: h.why, opensAt: h.opensAt, closesAt: h.closesAt } : null,
+      };
+      res.json(body);
+    }),
+  );
 
   admin.put(
     "/settings",

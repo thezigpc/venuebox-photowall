@@ -36,7 +36,7 @@ export interface FakeCore {
 }
 
 /** A pretend box core: venue context, events, attention and the box's admin password. */
-export async function fakeCore(): Promise<FakeCore> {
+export async function fakeCore(venueExtra: Record<string, unknown> = {}): Promise<FakeCore> {
   const core: FakeCore = { url: "", events: [], attention: [], close: async () => undefined };
   const srv = http.createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return void res.writeHead(401).end();
@@ -50,7 +50,7 @@ export async function fakeCore(): Promise<FakeCore> {
         return void res.end(
           JSON.stringify({
             protocol: 1,
-            venue: { name: "Test Bar", theme, playUrl: "https://play.testbar.example" },
+            venue: { name: "Test Bar", theme, playUrl: "https://play.testbar.example", ...venueExtra },
             game: { id: "photowall", displayName: "Photo Wall at Test Bar", theme, publicUrl: "https://play.testbar.example/photowall" },
             standalone: false,
             generatedAt: new Date().toISOString(),

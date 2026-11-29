@@ -18,6 +18,15 @@ export interface Settings {
   storageMb: number;
   /** Staff paused new uploads (the host page's switch). */
   paused: boolean;
+  /**
+   * The venue's business hours (box 0.35, SDK 0.24.0). They only apply when the box knows the
+   * hours; otherwise nothing changes. Uploads close this many minutes after closing time...
+   */
+  hoursGraceMinutes: number;
+  /** ...when this is on (they reopen at opening time). */
+  hoursCloseUploads: boolean;
+  /** After closing (plus the same minutes) the TVs show "Thanks for tonight" instead of photos. */
+  hoursThanksSlide: boolean;
 }
 
 export const DEFAULT_NAME = "Photo Wall";
@@ -32,6 +41,9 @@ export const DEFAULT_SETTINGS: Settings = {
   showNames: true,
   storageMb: 1000,
   paused: false,
+  hoursGraceMinutes: 30,
+  hoursCloseUploads: true,
+  hoursThanksSlide: true,
 };
 
 export const LIMITS = {
@@ -40,6 +52,7 @@ export const LIMITS = {
   slideSeconds: [4, 60],
   pinnedWeight: [2, 5],
   storageMb: [100, 20000],
+  hoursGraceMinutes: [0, 240],
 } as const satisfies Partial<Record<keyof Settings, readonly [number, number]>>;
 
 export const MAX_NAME_SETTING = 60;
@@ -52,6 +65,7 @@ const LABELS: Record<keyof typeof LIMITS, string> = {
   slideSeconds: "Seconds per photo",
   pinnedWeight: "How often pinned photos show",
   storageMb: "Storage for photos (MB)",
+  hoursGraceMinutes: "Minutes after closing time",
 };
 
 /** Applies a patch from the admin page; refuses out-of-range values with a message. */
@@ -66,7 +80,7 @@ export function mergeSettings(current: Settings, patch: unknown): SettingsResult
     if (!Number.isInteger(v) || v < min || v > max) return { ok: false, error: `${LABELS[key]}: a whole number from ${min} to ${max}.` };
     next[key] = v;
   }
-  for (const key of ["showCaptions", "showNames", "paused"] as const) {
+  for (const key of ["showCaptions", "showNames", "paused", "hoursCloseUploads", "hoursThanksSlide"] as const) {
     if (p[key] === undefined) continue;
     if (typeof p[key] !== "boolean") return { ok: false, error: `${key} must be on or off.` };
     next[key] = p[key] as boolean;

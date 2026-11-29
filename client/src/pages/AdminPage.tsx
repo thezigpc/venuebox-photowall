@@ -7,16 +7,44 @@ import { LIMITS, type AdminState, type Settings } from "@photowall/shared";
 import { api, ApiError } from "../api";
 import { StaffGate, type Staff } from "../StaffGate";
 import { useVenue } from "../useVenue";
+import { whenOpens } from "../when";
 
 type NumberKey = keyof typeof LIMITS;
 
-const NUMBER_FIELDS: { key: NumberKey; label: string; hint: string }[] = [
+const NUMBER_FIELDS: { key: NumberKey; label: string; hint: string; hours?: boolean }[] = [
   { key: "uploadsPerHour", label: "Photos per phone per hour", hint: "How many photos one phone can send in an hour." },
   { key: "retentionDays", label: "Delete photos after (days)", hint: "Every photo, waiting or on the wall, is deleted this long after it was sent." },
   { key: "slideSeconds", label: "Seconds per photo on the TV", hint: "" },
   { key: "pinnedWeight", label: "Pinned photos show … times as often", hint: "" },
   { key: "storageMb", label: "Storage for photos (MB)", hint: "When it's full, the oldest photos are deleted first." },
+  { key: "hoursGraceMinutes", label: "Minutes after closing time", hint: "Uploads stay open, and the photos stay on, this long after the venue closes.", hours: true },
 ];
+
+function hoursStatus(h: AdminState["hours"], tz?: string): string {
+  if (!h) return "";
+  if (!h.known) {
+    return h.why === "not-set"
+      ? "The venue's business hours aren't set in the box admin (Venue → Business hours). Until they are, these settings change nothing."
+      : h.why === "no-timezone"
+        ? "The venue has no time zone set in the box admin, so its hours can't be used yet."
+        : "This box doesn't keep business hours, so these settings change nothing.";
+  }
+  return h.open
+    ? `Open now${h.closesAt ? `, closes ${whenOpens(h.closesAt, tz)}` : ""}.`
+    : `Closed now${h.opensAt ? `, opens ${whenOpens(h.opensAt, tz)}` : ""}.`;
+}
+
+function NumberField({ f, value, onChange }: { f: (typeof NUMBER_FIELDS)[number]; value: string; onChange: (v: string) => void }) {
+  return (
+    <label>
+      {f.label}
+      <input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={5} value={value} onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, ""))} required />
+      <span className="muted small">
+        {LIMITS[f.key][0]} to {LIMITS[f.key][1]}.{f.hint && ` ${f.hint}`}
+      </span>
+    </label>
+  );
+}
 
 function SettingsForm({ staff }: { staff: Staff }) {
   const venue = useVenue();
@@ -127,22 +155,8 @@ function SettingsForm({ staff }: { staff: Staff }) {
             <input value={draft.name} maxLength={60} placeholder="Photo Wall" onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </label>
         )}
-        {NUMBER_FIELDS.map((f) => (
-          <label key={f.key}>
-            {f.label}
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              maxLength={5}
-              value={numbers[f.key] ?? ""}
-              onChange={(e) => setNumbers({ ...numbers, [f.key]: e.target.value.replace(/[^0-9]/g, "") })}
-              required
-            />
-            <span className="muted small">
-              {LIMITS[f.key][0]} to {LIMITS[f.key][1]}.{f.hint && ` ${f.hint}`}
-            </span>
-          </label>
+        {NUMBER_FIELDS.filter((f) => !f.hours).map((f) => (
+          <NumberField key={f.key} f={f} value={numbers[f.key] ?? ""} onChange={(v) => setNumbers({ ...numbers, [f.key]: v })} />
         ))}
         <label className="check">
           <input type="checkbox" checked={draft.showCaptions} onChange={(e) => setDraft({ ...draft, showCaptions: e.target.checked })} />
@@ -152,6 +166,23 @@ function SettingsForm({ staff }: { staff: Staff }) {
           <input type="checkbox" checked={draft.showNames} onChange={(e) => setDraft({ ...draft, showNames: e.target.checked })} />
           Show senders' first names on the TV
         </label>
+        {state.onBox && (
+          <fieldset className="hours">
+            <legend>Business hours</legend>
+            <p className="muted small">{hoursStatus(state.hours, onBox ? venue.venue.timezone : undefined)}</p>
+            <label className="check">
+              <input type="checkbox" checked={draft.hoursCloseUploads} onChange={(e) => setDraft({ ...draft, hoursCloseUploads: e.target.checked })} />
+              Close photo uploads after closing time (they open again when the venue opens)
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={draft.hoursThanksSlide} onChange={(e) => setDraft({ ...draft, hoursThanksSlide: e.target.checked })} />
+              After closing, show "Thanks for tonight" on the TVs instead of the photos
+            </label>
+            {NUMBER_FIELDS.filter((f) => f.hours).map((f) => (
+              <NumberField key={f.key} f={f} value={numbers[f.key] ?? ""} onChange={(v) => setNumbers({ ...numbers, [f.key]: v })} />
+            ))}
+          </fieldset>
+        )}
         <button className="primary" disabled={saving}>
           {saving ? "Saving…" : "Save"}
         </button>
