@@ -6,11 +6,11 @@
 // get too old (the retention setting) or the storage cap is reached (oldest first).
 
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createJsonStore, log, type JsonStore } from "@bargames/gamekit/server";
 import { DEFAULT_SETTINGS, mergeSettings, settingsFromStored, type Photo, type Settings, type StorageInfo } from "@photowall/shared";
-import type { ProcessedPhoto } from "./images.js";
+import { tvComposite, type ProcessedPhoto } from "./images.js";
 
 const PHOTOS_FILE = "photos.json";
 const SETTINGS_FILE = "settings.json";
@@ -35,6 +35,8 @@ function photosFromStored(raw: unknown): Photo[] {
       id: p.id,
       file: `${p.id}.jpg`,
       thumb: `${p.id}_t.jpg`,
+      tv: `${p.id}_tv.jpg`,
+      tvReady: false,
       width: Number(p.width) || 0,
       height: Number(p.height) || 0,
       bytes: Number(p.bytes) || 0,
@@ -64,6 +66,11 @@ export class PhotoStore {
   private settings: Settings = { ...DEFAULT_SETTINGS };
   /** Bumped on every change: the wall's and the queue's version. */
   revision = 0;
+  /** Set on shutdown: background work (TV pictures) stops. */
+  private stopped = false;
+  stop(): void {
+    this.stopped = true;
+  }
   /** Called after every change (the box's attention item, for one). */
   onChange: () => void = () => undefined;
 
@@ -83,7 +90,9 @@ export class PhotoStore {
     // record (a crash between writing it and saving photos.json) is deleted.
     const files = new Set(await readdir(this.photosDir));
     this.photos = stored.filter((p) => files.has(p.file) && files.has(p.thumb));
-    const known = new Set(this.photos.flatMap((p) => [p.file, p.thumb]));
+    // A TV picture belongs to an approved photo only; any other is deleted below.
+    for (const p of this.photos) p.tvReady = p.status === "approved" && files.has(p.tv);
+    const known = new Set(this.photos.flatMap((p) => (p.tvReady ? [p.file, p.thumb, p.tv] : [p.file, p.thumb])));
     for (const f of files) if (!known.has(f)) await unlink(path.join(this.photosDir, f)).catch(() => undefined);
     if (this.photos.length !== stored.length) await this.save();
     await this.sweep();
@@ -141,6 +150,8 @@ export class PhotoStore {
       id,
       file: `${id}.jpg`,
       thumb: `${id}_t.jpg`,
+      tv: `${id}_tv.jpg`,
+      tvReady: false,
       width: n.image.width,
       height: n.image.height,
       bytes: n.image.data.length + n.image.thumb.length,
@@ -204,6 +215,49 @@ export class PhotoStore {
     return n;
   }
 
+  /**
+   * Makes the approved photo's TV picture (for scenes), once. A photo removed meanwhile gets
+   * none: the file is only kept if the photo is still approved when it's written.
+   */
+  async makeTv(id: string): Promise<boolean> {
+    const p = this.get(id);
+    if (this.stopped || !p || p.status !== "approved" || p.tvReady) return false;
+    const gone = () => this.stopped || this.get(id) !== p || p.status !== "approved";
+    let out: Buffer;
+    try {
+      out = await tvComposite(await readFile(path.join(this.photosDir, p.file)));
+      if (gone()) return false;
+      await writeFile(path.join(this.photosDir, p.tv), out);
+    } catch (err) {
+      if (gone()) return false; // removed (or the wall cleared) while it was being made
+      throw err;
+    }
+    if (this.get(id) !== p) {
+      await unlink(path.join(this.photosDir, p.tv)).catch(() => undefined);
+      return false;
+    }
+    p.tvReady = true;
+    p.bytes += out.length;
+    await this.save();
+    this.changed();
+    return true;
+  }
+
+  /** TV pictures for approved photos that have none (photos approved before 0.2.0). */
+  async makeMissingTv(): Promise<number> {
+    let n = 0;
+    for (const p of this.approved()) {
+      if (this.stopped) break;
+      if (p.tvReady) continue;
+      try {
+        if (await this.makeTv(p.id)) n++;
+      } catch (err) {
+        log.warn("photos", "TV picture failed", { id: p.id, err: String(err) });
+      }
+    }
+    return n;
+  }
+
   /** Deletes photos past the retention period, then trims to the storage cap. */
   async sweep(): Promise<number> {
     const cutoff = this.now() - this.settings.retentionDays * DAY;
@@ -244,6 +298,7 @@ export class PhotoStore {
     for (const p of list) {
       await unlink(path.join(this.photosDir, p.file)).catch(() => undefined);
       await unlink(path.join(this.photosDir, p.thumb)).catch(() => undefined);
+      await unlink(path.join(this.photosDir, p.tv)).catch(() => undefined);
     }
   }
 

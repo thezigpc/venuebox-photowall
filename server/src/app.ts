@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import express, { type Request, type Response } from "express";
-import type { BarGames } from "@bargames/sdk/server";
+import { shortAddress, type BarGames } from "@bargames/sdk/server";
 import { adminRouter, createAdminAuth, createJsonStore, log, serveSpa, type AdminAuth } from "@bargames/gamekit/server";
 import {
   cleanCaption,
@@ -28,6 +28,7 @@ import {
 import { APPROVED_EVENT, attentionReporter, venueHours, venueName } from "./bargames.js";
 import { processPhoto, UploadError } from "./images.js";
 import { PhotoStore } from "./photoStore.js";
+import { buildScene } from "./scene.js";
 import { HourlyLimiter } from "./rateLimit.js";
 
 export interface AppOptions {
@@ -103,8 +104,21 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
   await auth.init();
 
   const report = attentionReporter(bg, o.attentionDelayMs);
-  store.onChange = () => report(store.pending().length, store.getSettings().paused);
+  // TVs drawing the scene (a Roku) fetch it again at once; a burst of changes makes one call.
+  let sceneTimer: ReturnType<typeof setTimeout> | undefined;
+  const sceneChanged = () => {
+    if (!bg.connected) return;
+    clearTimeout(sceneTimer);
+    sceneTimer = setTimeout(() => void bg.sceneChanged().catch(() => undefined), 500);
+    sceneTimer.unref?.();
+  };
+  store.onChange = () => {
+    report(store.pending().length, store.getSettings().paused);
+    sceneChanged();
+  };
   store.onChange();
+  // TV pictures for photos approved before scenes existed (0.2.0), in the background.
+  void store.makeMissingTv().catch((err: unknown) => log.warn("photos", "TV pictures failed", { err: String(err) }));
 
   const sweeper = setInterval(() => {
     limiter.prune();
@@ -242,6 +256,38 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
     res.sendFile(path.join(store.photosDir, p.file), { dotfiles: "deny" });
   });
 
+  // The TV page as a native scene (a Roku has no browser; SDK 0.35/0.36), and its pictures.
+  app.get(
+    "/tv.json",
+    safe(async (req, res) => {
+      const s = store.getSettings();
+      const ctx = bg.connected ? await bg.venue().catch(() => null) : null;
+      const url = bg.connected ? await bg.publicUrl("/").catch(() => undefined) : undefined;
+      const colors = ctx?.game.theme.colors;
+      const doc = buildScene({
+        photos: store.approved(),
+        settings: s,
+        name: await displayName(),
+        closed: s.hoursThanksSlide ? await closedNow() : null,
+        send: url ? { url, short: shortAddress(url) } : undefined,
+        theme: colors ? { background: colors.background, text: colors.text, primary: colors.primary } : undefined,
+        timezone: ctx?.venue.timezone,
+        now: now(),
+      });
+      bg.sendScene(req, res, doc);
+    }),
+  );
+
+  // Approved photos only, as for /photos (checked on every request); never a waiting photo.
+  app.get("/scene/:file", (req, res) => {
+    const m = /^([a-f0-9]{20})\.jpg$/.exec(String(req.params.file));
+    const p = m ? store.get(m[1]) : undefined;
+    if (!p || p.status !== "approved" || !p.tvReady) return void res.status(404).json({ ok: false, error: "Not found." });
+    res.set("Cache-Control", "private, max-age=300");
+    res.set("X-Content-Type-Options", "nosniff");
+    res.sendFile(path.join(store.photosDir, p.tv), { dotfiles: "deny" });
+  });
+
   // A patron's own photos: the ids their uploads returned (random, so nobody can guess others').
   app.get("/api/mine", (req, res) => {
     const ids = String(req.query.ids ?? "")
@@ -343,6 +389,8 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
       const r = await store.approve(String(req.params.id), pin);
       if (!r.ok) return void res.status(r.status ?? 400).json(r);
       log.info("photos", "approved", { id: r.value.id, pinned: pin });
+      // Its TV picture for scenes, in the background (the store tells the TVs when it's ready).
+      void store.makeTv(r.value.id).catch((err: unknown) => log.warn("photos", "TV picture failed", { id: r.value.id, err: String(err) }));
       bg.emit({ type: APPROVED_EVENT, data: { photoId: r.value.id, pinned: pin, onWall: store.approved().length } });
       res.json({ ok: true, value: staffPhoto(r.value) });
     }),
@@ -445,6 +493,8 @@ export async function createApp(o: AppOptions): Promise<WallApp> {
     limiter,
     close: () => {
       clearInterval(sweeper);
+      clearTimeout(sceneTimer);
+      store.stop();
       auth.close();
     },
   };

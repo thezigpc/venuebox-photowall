@@ -10,6 +10,12 @@ export interface Photo {
   /** File names inside DATA_DIR/photos/: the re-encoded photo and a small thumbnail for staff. */
   file: string;
   thumb: string;
+  /**
+   * The 1920x1080 picture for TVs that draw scenes (a Roku), `<id>_tv.jpg`: made when the photo
+   * is approved (`tvReady`), deleted with it. Never exists for a waiting photo.
+   */
+  tv: string;
+  tvReady: boolean;
   width: number;
   height: number;
   /** Bytes on disk (photo + thumbnail), for the storage cap. */

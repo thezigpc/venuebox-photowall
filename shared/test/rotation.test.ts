@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { buildCycle, initialRotation, nextPhoto, type RotationPhoto, type RotationState } from "../src/index.js";
+import { buildCycle, initialRotation, nextPhoto, sceneOrder, type RotationPhoto, type RotationState } from "../src/index.js";
 
 const photo = (id: string, approvedAt: string, pinned = false): RotationPhoto => ({ id, approvedAt, pinned });
 
@@ -74,5 +74,41 @@ describe("rotation", () => {
       assert.equal(cycle.length, 6);
       for (let i = 1; i < cycle.length; i++) assert.notEqual(cycle[i], cycle[i - 1], `seed ${seed}: ${cycle}`);
     }
+  });
+});
+
+describe("scene order", () => {
+  const photos = (n: number, pinned: number[] = []) =>
+    Array.from({ length: n }, (_, i) => photo(`p${i}`, `2026-12-24T20:${String(i).padStart(2, "0")}:00Z`, pinned.includes(i)));
+
+  test("newest first, stable", () => {
+    const list = photos(5);
+    const a = sceneOrder(list, 3, { maxSlides: 200 });
+    assert.deepEqual(a.map((s) => s.id), ["p4", "p3", "p2", "p1", "p0"]);
+    assert.deepEqual(sceneOrder([...list].reverse(), 3, { maxSlides: 200 }), a);
+  });
+
+  test("pinned photos come round weight times, apart", () => {
+    const order = sceneOrder(photos(9, [2]), 3, { maxSlides: 200 });
+    assert.equal(order.length, 11);
+    assert.equal(order.filter((s) => s.id === "p2").length, 3);
+    assert.deepEqual(order.filter((s) => s.id === "p2").map((s) => s.copy).sort(), [0, 1, 2]);
+    for (let i = 1; i < order.length; i++) assert.notEqual(order[i].id, order[i - 1].id, `at ${i}`);
+  });
+
+  test("above the cap: pinned and the newest always, older ones rotate in", () => {
+    const list = photos(60, [0]);
+    const a = sceneOrder(list, 3, { maxSlides: 20, window: 0 });
+    const b = sceneOrder(list, 3, { maxSlides: 20, window: 1 });
+    assert.equal(a.length, 20);
+    assert.equal(b.length, 20);
+    assert.ok(a.some((s) => s.id === "p0") && b.some((s) => s.id === "p0"), "pinned stays");
+    assert.ok(a.some((s) => s.id === "p59") && b.some((s) => s.id === "p59"), "newest stays");
+    assert.notDeepEqual(new Set(a.map((s) => s.id)), new Set(b.map((s) => s.id)));
+  });
+
+  test("one pinned photo alone, and an empty wall", () => {
+    assert.deepEqual(sceneOrder([photo("a", "x", true)], 3, { maxSlides: 200 }).map((s) => s.id), ["a", "a", "a"]);
+    assert.deepEqual(sceneOrder([], 3, { maxSlides: 200 }), []);
   });
 });

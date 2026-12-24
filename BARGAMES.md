@@ -1,6 +1,6 @@
 # Bar Games integration: Photo Wall (app)
 
-**Level 2, `kind: "app"`, SDK 0.25.0, game kit 0.10.6 (0.1.3).** Patrons send photos from their phones,
+**Level 2, `kind: "app"`, SDK 0.36.0, game kit 0.10.6 (0.2.0).** Patrons send photos from their phones,
 staff approve them, and approved photos play on the venue's TVs. Built for the box: it uses the
 TVs, staff sign-in through the box and the box's admin password.
 
@@ -290,6 +290,52 @@ There were no console errors and no 4xx or 5xx responses.
     No console errors.
 - **Also:** the 429 message now names the limit that was hit: this phone, or this connection
   (the per-address cap).
+
+## Native scene for Roku TVs (0.2.0, SDK 0.36.0)
+- **`routes.scene: "/tv.json"`**, answered with `bg.sendScene` (ETag, 304). Built in
+  `server/src/scene.ts` (`buildScene`, pure); the slide order is `sceneOrder` in
+  `shared/src/rotation.ts`.
+- **Moderation:** only approved photos with a TV picture are in a scene. A waiting photo's id
+  never appears, it has no TV picture, and `/scene/<id>.jpg` answers 404 for it (tested).
+- **The TV picture** `photos/<id>_tv.jpg`:
+  - 1920x1080 JPEG, ≤950 KB: the photo whole, over a blurred, darkened copy of itself, like the
+    web wall;
+  - made in the background when staff approve, and at startup for photos approved before 0.2.0;
+  - deleted with the photo (reject, remove, clear, retention, cap) and counted in the storage
+    cap;
+  - served only while the photo is approved (checked on every request). It never changes for
+    an id, so its link is stable for `offline`.
+- **The states:** the photos in a loop (`slideSeconds`); "Be the first on the wall!" with a big
+  QR code ("taking a break" while paused); "Thanks for tonight!" after closing (business hours).
+- **The order:**
+  - newest approval first, so the Roku app at the venue (level 1, first 60 slides) still gets
+    the newest;
+  - pinned photos `pinnedWeight` times, spread through the list;
+  - at most 200 slides: pinned and the newest always, older photos rotating in every 15 minutes;
+  - photos approved in the last 10 minutes (the newest 3) are `next: true`, with stable ids
+    `p-<id>` and `p-<id>-<copy>`.
+- **Looks:**
+  - the caption bar is a rect `colorTo` blend, falling back to a plain `#000000a0`, still
+    readable on older TVs;
+  - the QR card in the overlay has `radius` (square on older TVs) and is hidden while paused;
+  - the address has its own full-width row (an address has no spaces to wrap at);
+  - `captions` box along the top, clear of the caption bar and the card;
+  - `sceneText` takes emoji out of captions and names;
+  - `change: "fade"`.
+- **Updates:** `bg.sceneChanged()` on every store change (approve, TV picture ready, remove,
+  pin, clear, pause, settings), at most one call per 500 ms. `refresh` 60 s also picks up the
+  business-hours transitions.
+- **`offline: { maxAge: 300 }`:** short on purpose. A photo staff remove can stay on a TV that
+  can't reach the box for at most 5 minutes.
+- **Not used:** `column` (a level-1 Roku skips columns, so the caption would vanish there);
+  `clock`, `grid`, `every`.
+- **Tests:**
+  - `server/test/scene.test.ts`: checkScene on every state; waiting photo absent; TV picture
+    size, type and no EXIF; `next` and pinned copies; removal; settings; 304; QR on a box;
+    paused; thanks after closing.
+  - `shared/test/rotation.test.ts`: the scene order.
+  - Mock box: `bargames check` passes ("a valid scene, with an ETag", "2 pictures fetched").
+    The preview was checked normal, with Older TV, and with the Captions box.
 
 ## SDK requests
 - ~~Emoji on TVs~~: answered, the broker image already has `fonts-noto-color-emoji`.

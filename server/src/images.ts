@@ -63,3 +63,31 @@ async function encode(input: Buffer): Promise<ProcessedPhoto> {
     throw new UploadError("That photo couldn't be processed. Try another one.");
   }
 }
+
+export const TV_WIDTH = 1920;
+export const TV_HEIGHT = 1080;
+/** A Roku scene picture: at most 1920x1080 and about 1 MB (SDK 0.36.0 SCENE_PICTURE_MAX). */
+const TV_MAX_BYTES = 950_000;
+
+/**
+ * The photo as one 1920x1080 picture for a TV that draws scenes (a Roku): the photo whole
+ * ("contain") over a blurred, darkened copy of itself that fills the frame, as the web TV page
+ * draws it. Made once, when staff approve the photo.
+ */
+export function tvComposite(photo: Buffer): Promise<Buffer> {
+  return oneAtATime(async () => {
+    const back = await sharp(photo)
+      .resize({ width: 480, height: 270, fit: "cover" })
+      .blur(12)
+      .modulate({ brightness: 0.45, saturation: 1.1 })
+      .resize({ width: TV_WIDTH, height: TV_HEIGHT, fit: "fill" })
+      .toBuffer();
+    const front = await sharp(photo).resize({ width: TV_WIDTH, height: TV_HEIGHT, fit: "inside", withoutEnlargement: false }).toBuffer();
+    const composed = sharp(back).composite([{ input: front, gravity: "center" }]);
+    for (const quality of [82, 72, 62, 50]) {
+      const out = await composed.clone().jpeg({ quality, mozjpeg: true }).toBuffer();
+      if (out.length <= TV_MAX_BYTES || quality === 50) return out;
+    }
+    throw new Error("unreachable");
+  });
+}

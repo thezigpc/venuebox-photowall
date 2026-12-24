@@ -92,3 +92,54 @@ export function nextPhoto(
   const [id, ...rest] = queue;
   return { id, state: { queue: rest, seen, last: id } };
 }
+
+/**
+ * The slide order for a TV scene (a Roku draws it; SDK 0.36.0). Unlike nextPhoto it is one
+ * fixed list, the same on every fetch while the wall doesn't change (the document's tag):
+ * - newest approval first, so a TV that reads only the first 60 slides still gets the newest;
+ * - each pinned photo `weight` times, its extra copies spread evenly through the list;
+ * - at most `maxSlides`: pinned photos and the newest always, then a slice of the older ones
+ *   that moves on with `window` (the caller passes a number that changes every few minutes);
+ * - never the same photo twice in a row while there are others.
+ * Returns photo ids with a copy number (0 = the photo's own place).
+ */
+export function sceneOrder(
+  photos: RotationPhoto[],
+  weight: number,
+  opts: { maxSlides: number; window?: number },
+): { id: string; copy: number }[] {
+  const copies = Math.max(1, Math.round(weight));
+  const newest = [...photos].sort((a, b) => b.approvedAt.localeCompare(a.approvedAt) || a.id.localeCompare(b.id));
+  // Pinned photos first claim their slides (at most half the list), then the newest others.
+  const pinned = newest.filter((p) => p.pinned).slice(0, Math.floor(opts.maxSlides / 2 / copies));
+  const others = newest.filter((p) => !pinned.includes(p));
+  const room = opts.maxSlides - pinned.length * copies;
+  let chosen = others;
+  if (others.length > room) {
+    const keep = Math.ceil(room / 2);
+    const older = others.slice(keep);
+    const slice = room - keep;
+    const start = ((opts.window ?? 0) * slice) % older.length;
+    const rotated = [...older.slice(start), ...older.slice(0, start)].slice(0, slice);
+    const pick = new Set([...others.slice(0, keep), ...rotated]);
+    chosen = others.filter((p) => pick.has(p));
+  }
+  const pinSet = new Set(pinned.map((p) => p.id));
+  const base = newest.filter((p) => pinSet.has(p.id) || chosen.includes(p)).map((p) => ({ id: p.id, copy: 0 }));
+  const out = [...base];
+  // Extra copies of each pinned photo, spread evenly through the list.
+  const length = base.length + pinned.length * (copies - 1);
+  pinned.forEach((p, n) => {
+    for (let k = 1; k < copies; k++) {
+      const at = Math.min(out.length, Math.round((k * length) / copies + n) % (out.length + 1));
+      out.splice(at, 0, { id: p.id, copy: k });
+    }
+  });
+  // Pull apart any neighbours that are the same photo.
+  for (let i = 1; i < out.length; i++) {
+    if (out[i].id !== out[i - 1].id) continue;
+    const j = out.findIndex((s, k) => k > i && s.id !== out[i].id && out[k - 1].id !== out[i].id && out[k + 1]?.id !== out[i].id);
+    if (j > 0) out.splice(i, 0, ...out.splice(j, 1));
+  }
+  return out;
+}
